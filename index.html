@@ -1,0 +1,620 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>假期留校/离校信息统计</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+            min-height: 100vh;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+        }
+        .date-btn {
+            transition: all 0.2s ease;
+        }
+        .date-btn:hover {
+            transform: scale(1.05);
+        }
+        .date-btn.selected {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            border-color: transparent;
+        }
+        .pulse-animation {
+            animation: pulse 2s infinite;
+        }
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.7; }
+        }
+        .fade-in {
+            animation: fadeIn 0.3s ease-in;
+        }
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(10px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+    </style>
+</head>
+<body>
+    <div id="app" class="min-h-screen py-4 px-3">
+        <div class="max-w-lg mx-auto">
+            <!-- 标题 -->
+            <div class="text-center mb-6 fade-in">
+                <h1 class="text-2xl font-bold text-white mb-1">📋 假期留校信息统计</h1>
+                <p class="text-white/80 text-sm">{{ holidayName }} {{ holidayStart }} - {{ holidayEnd }}</p>
+            </div>
+
+            <!-- 学生选择页面 -->
+            <div v-if="step === 'select'" class="bg-white rounded-2xl shadow-xl p-6 fade-in">
+                <h2 class="text-lg font-semibold text-gray-800 mb-4">请选择你的姓名</h2>
+                
+                <!-- 搜索框 -->
+                <div class="relative mb-4">
+                    <input 
+                        type="text" 
+                        v-model="searchText" 
+                        placeholder="输入姓名拼音或汉字搜索..."
+                        class="w-full px-4 py-3 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent text-base"
+                    >
+                    <span class="absolute right-3 top-3 text-gray-400">🔍</span>
+                </div>
+
+                <!-- 姓名列表 -->
+                <div class="max-h-80 overflow-y-auto">
+                    <div class="grid grid-cols-2 gap-2">
+                        <button
+                            v-for="name in filteredStudents"
+                            :key="name"
+                            @click="selectStudent(name)"
+                            class="px-4 py-3 bg-gray-50 hover:bg-purple-50 hover:text-purple-600 border border-gray-100 rounded-xl text-left transition-all text-base font-medium"
+                        >
+                            {{ name }}
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 填报页面 -->
+            <div v-else-if="step === 'form'" class="bg-white rounded-2xl shadow-xl p-6 fade-in">
+                <div class="flex items-center justify-between mb-4">
+                    <h2 class="text-lg font-semibold text-gray-800">你好，{{ selectedStudent }}</h2>
+                    <button @click="backToSelect" class="text-gray-400 hover:text-gray-600 text-sm">
+                        ← 重新选择
+                    </button>
+                </div>
+
+                <!-- 已提交提示 -->
+                <div v-if="hasSubmitted" class="bg-green-50 border border-green-200 rounded-xl p-4 mb-4">
+                    <div class="flex items-center text-green-700">
+                        <span class="text-2xl mr-2">✅</span>
+                        <div>
+                            <p class="font-medium">你已完成填报</p>
+                            <p class="text-sm text-green-600">提交时间：{{ submitTime }}</p>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 填报表单 -->
+                <div v-else>
+                    <p class="text-gray-600 mb-4">请勾选你需要<strong>留校</strong>的日期：</p>
+                    
+                    <!-- 日期选择 -->
+                    <div class="grid grid-cols-3 gap-3 mb-4">
+                        <button
+                            v-for="date in holidayDates"
+                            :key="date.value"
+                            @click="toggleDate(date.value)"
+                            :class="['date-btn px-4 py-4 border-2 rounded-xl text-center', 
+                                selectedDates.includes(date.value) ? 'selected' : 'border-gray-200 hover:border-purple-300 bg-white']"
+                        >
+                            <div class="text-xs text-gray-500">{{ date.weekday }}</div>
+                            <div class="text-xl font-bold mt-1">{{ date.day }}</div>
+                        </button>
+                    </div>
+
+                    <!-- 备注 -->
+                    <div class="mb-6">
+                        <label class="block text-sm text-gray-600 mb-2">备注（选填）</label>
+                        <textarea
+                            v-model="remark"
+                            placeholder="如有特殊情况请说明..."
+                            class="w-full px-4 py-3 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-purple-500 resize-none"
+                            rows="2"
+                        ></textarea>
+                    </div>
+
+                    <!-- 提交按钮 -->
+                    <button
+                        @click="submitForm"
+                        :disabled="submitting"
+                        class="w-full py-4 bg-gradient-to-r from-purple-500 to-indigo-600 text-white font-semibold rounded-xl hover:opacity-90 transition-all disabled:opacity-50 text-lg"
+                    >
+                        <span v-if="submitting" class="pulse-animation">提交中...</span>
+                        <span v-else>✅ 提交信息</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- 实时统计看板 (仅管理员可见) -->
+            <div v-if="isAdmin" class="mt-4 bg-white rounded-2xl shadow-xl overflow-hidden fade-in">
+                <div class="bg-gradient-to-r from-purple-500 to-indigo-600 px-6 py-4">
+                    <div class="flex items-center justify-between">
+                        <h3 class="text-white font-semibold">📊 实时统计看板</h3>
+                        <span class="text-white/80 text-sm">每5秒自动刷新</span>
+                    </div>
+                </div>
+
+                <!-- 统计数据 -->
+                <div class="p-4 border-b border-gray-100">
+                    <div class="grid grid-cols-3 gap-4 text-center">
+                        <div>
+                            <div class="text-2xl font-bold text-green-600">{{ submittedCount }}</div>
+                            <div class="text-xs text-gray-500">已填报</div>
+                        </div>
+                        <div>
+                            <div class="text-2xl font-bold text-orange-500">{{ unsubmittedCount }}</div>
+                            <div class="text-xs text-gray-500">未填报</div>
+                        </div>
+                        <div>
+                            <div class="text-2xl font-bold text-purple-600">{{ progressPercent }}%</div>
+                            <div class="text-xs text-gray-500">完成度</div>
+                        </div>
+                    </div>
+                    <!-- 进度条 -->
+                    <div class="mt-3">
+                        <div class="h-2 bg-gray-100 rounded-full overflow-hidden">
+                            <div 
+                                class="h-full bg-gradient-to-r from-green-400 to-purple-500 transition-all duration-500"
+                                :style="{ width: progressPercent + '%' }"
+                            ></div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 操作按钮 -->
+                <div class="px-4 py-3 bg-gray-50 flex gap-2">
+                    <button
+                        @click="exportExcel"
+                        class="flex-1 px-4 py-2 bg-green-500 text-white rounded-lg hover:bg-green-600 transition-colors text-sm font-medium"
+                    >
+                        📥 导出Excel
+                    </button>
+                    <button
+                        @click="resetData"
+                        class="px-4 py-2 bg-red-500 text-white rounded-lg hover:bg-red-600 transition-colors text-sm font-medium"
+                        @click="confirmReset"
+                    >
+                        🔄 重置数据
+                    </button>
+                </div>
+
+                <!-- 名单表格 -->
+                <div class="max-h-96 overflow-y-auto">
+                    <table class="w-full text-sm">
+                        <thead class="bg-gray-50 sticky top-0">
+                            <tr>
+                                <th class="px-4 py-2 text-left font-medium text-gray-600">姓名</th>
+                                <th class="px-4 py-2 text-left font-medium text-gray-600">状态</th>
+                                <th class="px-4 py-2 text-left font-medium text-gray-600">留校日期</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-for="student in allStudentsStatus" :key="student.name" class="border-b border-gray-50">
+                                <td class="px-4 py-3 font-medium">{{ student.name }}</td>
+                                <td class="px-4 py-3">
+                                    <span 
+                                        :class="['px-2 py-1 rounded text-xs', 
+                                            student.submitted ? 'bg-green-100 text-green-700' : 'bg-gray-100 text-gray-500']"
+                                    >
+                                        {{ student.submitted ? '已填' : '未填' }}
+                                    </span>
+                                </td>
+                                <td class="px-4 py-3 text-gray-600 text-xs">
+                                    {{ student.stayDatesText || '-' }}
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- 页脚 -->
+            <div class="text-center mt-6 text-white/60 text-xs">
+                <p>如有问题请联系辅导员</p>
+            </div>
+        </div>
+
+        <!-- Toast 提示 -->
+        <div v-if="toast.show" 
+            :class="['fixed top-4 left-1/2 transform -translate-x-1/2 px-6 py-3 rounded-xl shadow-lg text-white font-medium fade-in z-50',
+                toast.type === 'success' ? 'bg-green-500' : 'bg-red-500']"
+        >
+            {{ toast.message }}
+        </div>
+    </div>
+
+    <script>
+        const { createApp, ref, computed, onMounted, watch } = Vue;
+
+        createApp({
+            setup() {
+                // ==================== 配置区域 - 请辅导员修改这里 ====================
+                const CONFIG = {
+                    // Supabase 配置 (注册后获取)
+                    SUPABASE_URL: 'https://gefjogykywmhwvixxskm.supabase.co',
+                    SUPABASE_ANON_KEY: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImdlZmpvZ3lreXdtaHd2aXh4c2ttIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzUxMDYyNDIsImV4cCI6MjA5MDY4MjI0Mn0.vmVSMikkQwjq-YmFMK9oG5yBpzuy315P8ib6kuV-FpI',
+                    
+                    // 假期配置
+                    HOLIDAY_NAME: '清明节',
+                    HOLIDAY_START: '2025-04-04',
+                    HOLIDAY_END: '2025-04-06',
+                    
+                    // 管理员密码 (访问看板: ?admin=123456)
+                    ADMIN_PASSWORD: '123456',
+                    
+                    // 学生名单
+                    STUDENTS: [
+                        '董晨鹏', '杜雨辰', '高学帝', '高一鸣', '高玉博', '何家乐', '候华旭', 
+                        '江含笑', '李昆鹏', '李伟涛', '李子航', '梁一博', '刘航舟', '刘孟玉', 
+                        '刘旗', '刘展鹏', '孟维盛', '裴浩栋', '王鹏远', '王显洋', '吴举', 
+                        '薛航宇', '赵家磊', '周一帆', '樊欢欢', '范嘉鑫', '谷桃冉', '郭晨茜', 
+                        '何子涵', '贾静雯', '彭培雯', '邱丹丹', '王雪蒙', '王艺涵', '武冰颖', 
+                        '杨亚婷', '朱鑫鑫'
+                    ]
+                };
+                // ==============================================================
+
+                // 状态
+                const step = ref('select'); // select / form
+                const selectedStudent = ref('');
+                const searchText = ref('');
+                const selectedDates = ref([]);
+                const remark = ref('');
+                const submitting = ref(false);
+                const hasSubmitted = ref(false);
+                const submitTime = ref('');
+                const records = ref([]);
+                const isAdmin = ref(false);
+                const toast = ref({ show: false, message: '', type: 'success' });
+
+                // 计算属性
+                const filteredStudents = computed(() => {
+                    if (!searchText.value) return CONFIG.STUDENTS;
+                    const search = searchText.value.toLowerCase();
+                    return CONFIG.STUDENTS.filter(name => 
+                        name.toLowerCase().includes(search) || 
+                        pinyinSearch(name, search)
+                    );
+                });
+
+                const holidayDates = computed(() => {
+                    const dates = [];
+                    const start = new Date(CONFIG.HOLIDAY_START);
+                    const end = new Date(CONFIG.HOLIDAY_END);
+                    const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+                    
+                    for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
+                        const dateStr = d.toISOString().split('T')[0];
+                        dates.push({
+                            value: dateStr,
+                            day: d.getDate(),
+                            weekday: weekdays[d.getDay()]
+                        });
+                    }
+                    return dates;
+                });
+
+                const submittedCount = computed(() => records.value.length);
+                const unsubmittedCount = computed(() => CONFIG.STUDENTS.length - records.value.length);
+                const progressPercent = computed(() => {
+                    return Math.round((submittedCount.value / CONFIG.STUDENTS.length) * 100);
+                });
+
+                const allStudentsStatus = computed(() => {
+                    return CONFIG.STUDENTS.map(name => {
+                        const record = records.value.find(r => r.name === name);
+                        if (record) {
+                            return {
+                                name,
+                                submitted: true,
+                                stayDatesText: record.stay_dates ? record.stay_dates.join(', ') : '离校'
+                            };
+                        }
+                        return {
+                            name,
+                            submitted: false,
+                            stayDatesText: ''
+                        };
+                    });
+                });
+
+                // 拼音搜索简化版
+                function pinyinSearch(name, search) {
+                    // 简单的拼音首字母搜索，覆盖大部分情况
+                    const pinyinMap = {
+                        '董': 'd', '杜': 'd', '高': 'g', '何': 'h', '候': 'h', '江': 'j',
+                        '李': 'l', '梁': 'l', '刘': 'l', '孟': 'm', '裴': 'p', '王': 'w',
+                        '吴': 'w', '薛': 'x', '赵': 'z', '周': 'z', '樊': 'f', '范': 'f',
+                        '谷': 'g', '郭': 'g', '贾': 'j', '彭': 'p', '邱': 'q', '武': 'w',
+                        '杨': 'y', '朱': 'z'
+                    };
+                    
+                    let firstLetters = '';
+                    for (let char of name) {
+                        firstLetters += pinyinMap[char] || char.toLowerCase();
+                    }
+                    return firstLetters.includes(search);
+                }
+
+                // 显示Toast
+                function showToast(message, type = 'success') {
+                    toast.value = { show: true, message, type };
+                    setTimeout(() => {
+                        toast.value.show = false;
+                    }, 2000);
+                }
+
+                // 初始化Supabase
+                let supabase = null;
+                function initLeanCloud() {
+                    if (CONFIG.SUPABASE_URL === 'YOUR_SUPABASE_URL') {
+                        console.warn('请先配置Supabase信息');
+                        return false;
+                    }
+                    try {
+                        supabase = supabaseJs.createClient(
+                            CONFIG.SUPABASE_URL,
+                            CONFIG.SUPABASE_ANON_KEY
+                        );
+                        return true;
+                    } catch (e) {
+                        console.error('Supabase初始化失败:', e);
+                        return false;
+                    }
+                }
+
+                // 检查是否是管理员
+                function checkAdmin() {
+                    const urlParams = new URLSearchParams(window.location.search);
+                    const adminParam = urlParams.get('admin');
+                    isAdmin.value = adminParam === CONFIG.ADMIN_PASSWORD;
+                }
+
+                // 选择学生
+                function selectStudent(name) {
+                    selectedStudent.value = name;
+                    step.value = 'form';
+                    checkIfSubmitted(name);
+                }
+
+                // 返回选择
+                function backToSelect() {
+                    step.value = 'select';
+                    selectedStudent.value = '';
+                    selectedDates.value = [];
+                    remark.value = '';
+                    hasSubmitted.value = false;
+                }
+
+                // 切换日期选择
+                function toggleDate(date) {
+                    const index = selectedDates.value.indexOf(date);
+                    if (index > -1) {
+                        selectedDates.value.splice(index, 1);
+                    } else {
+                        selectedDates.value.push(date);
+                    }
+                }
+
+                // 检查是否已提交
+                async function checkIfSubmitted(name) {
+                    if (!initLeanCloud()) return;
+                    
+                    const today = new Date().toISOString().split('T')[0];
+                    
+                    try {
+                        const { data, error } = await supabase
+                            .from('LeaveRecord')
+                            .select('*')
+                            .eq('name', name)
+                            .eq('submit_date', today)
+                            .single();
+                        
+                        if (data) {
+                            hasSubmitted.value = true;
+                            submitTime.value = new Date(data.created_at).toLocaleString();
+                            selectedDates.value = data.stay_dates || [];
+                            remark.value = data.remark || '';
+                        }
+                    } catch (e) {
+                        console.error('查询失败:', e);
+                    }
+                }
+
+                // 提交表单
+                async function submitForm() {
+                    if (selectedDates.value.length === 0) {
+                        showToast('请至少选择一个留校日期', 'error');
+                        return;
+                    }
+
+                    submitting.value = true;
+                    
+                    try {
+                        if (!initLeanCloud()) {
+                            showToast('请先配置系统信息', 'error');
+                            submitting.value = false;
+                            return;
+                        }
+
+                        const today = new Date().toISOString().split('T')[0];
+                        
+                        const { data, error } = await supabase
+                            .from('LeaveRecord')
+                            .insert([
+                                {
+                                    name: selectedStudent.value,
+                                    stay_dates: selectedDates.value,
+                                    remark: remark.value,
+                                    submit_date: today
+                                }
+                            ]);
+                        
+                        if (error) throw error;
+                        
+                        hasSubmitted.value = true;
+                        submitTime.value = new Date().toLocaleString();
+                        showToast('提交成功！');
+                        
+                        // 刷新数据
+                        fetchRecords();
+                    } catch (e) {
+                        console.error('提交失败:', e);
+                        showToast('提交失败，请重试', 'error');
+                    } finally {
+                        submitting.value = false;
+                    }
+                }
+
+                // 获取所有记录
+                async function fetchRecords() {
+                    if (!initLeanCloud()) return;
+                    
+                    const today = new Date().toISOString().split('T')[0];
+                    
+                    try {
+                        const { data, error } = await supabase
+                            .from('LeaveRecord')
+                            .select('*')
+                            .eq('submit_date', today)
+                            .order('created_at', { ascending: false });
+                        
+                        if (error) throw error;
+                        
+                        records.value = data.map(r => ({
+                            id: r.id,
+                            name: r.name,
+                            stay_dates: r.stay_dates,
+                            remark: r.remark,
+                            createdAt: r.created_at
+                        }));
+                    } catch (e) {
+                        console.error('获取数据失败:', e);
+                    }
+                }
+
+                // 导出Excel
+                function exportExcel() {
+                    const data = allStudentsStatus.value.map(s => ({
+                        '姓名': s.name,
+                        '状态': s.submitted ? '已填报' : '未填报',
+                        '留校日期': s.stayDatesText || '-'
+                    }));
+                    
+                    const ws = XLSX.utils.json_to_sheet(data);
+                    const wb = XLSX.utils.book_new();
+                    XLSX.utils.book_append_sheet(wb, ws, '统计数据');
+                    
+                    // 调整列宽
+                    ws['!cols'] = [
+                        { wch: 10 },
+                        { wch: 8 },
+                        { wch: 30 }
+                    ];
+                    
+                    XLSX.writeFile(wb, `假期留校统计_${new Date().toLocaleDateString()}.xlsx`);
+                    showToast('导出成功！');
+                }
+
+                // 确认重置
+                function confirmReset() {
+                    if (confirm('确定要重置所有数据吗？此操作不可恢复！')) {
+                        resetData();
+                    }
+                }
+
+                // 重置数据
+                async function resetData() {
+                    if (!initLeanCloud()) return;
+                    
+                    try {
+                        const today = new Date().toISOString().split('T')[0];
+                        
+                        const { error } = await supabase
+                            .from('LeaveRecord')
+                            .delete()
+                            .eq('submit_date', today);
+                        
+                        if (error) throw error;
+                        
+                        records.value = [];
+                        showToast('数据已重置！');
+                    } catch (e) {
+                        console.error('重置失败:', e);
+                        showToast('重置失败，请重试', 'error');
+                    }
+                }
+
+                // 定时刷新
+                let refreshTimer = null;
+                function startAutoRefresh() {
+                    fetchRecords();
+                    refreshTimer = setInterval(() => {
+                        fetchRecords();
+                    }, 5000);
+                }
+
+                onMounted(() => {
+                    checkAdmin();
+                    initLeanCloud();
+                    
+                    if (isAdmin.value) {
+                        startAutoRefresh();
+                    }
+                });
+
+                return {
+                    step,
+                    selectedStudent,
+                    searchText,
+                    selectedDates,
+                    remark,
+                    submitting,
+                    hasSubmitted,
+                    submitTime,
+                    records,
+                    isAdmin,
+                    toast,
+                    filteredStudents,
+                    holidayDates,
+                    submittedCount,
+                    unsubmittedCount,
+                    progressPercent,
+                    allStudentsStatus,
+                    holidayName: CONFIG.HOLIDAY_NAME,
+                    holidayStart: CONFIG.HOLIDAY_START,
+                    holidayEnd: CONFIG.HOLIDAY_END,
+                    selectStudent,
+                    backToSelect,
+                    toggleDate,
+                    submitForm,
+                    exportExcel,
+                    confirmReset,
+                    fetchRecords
+                };
+            }
+        }).mount('#app');
+    </script>
+</body>
+</html>
